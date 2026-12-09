@@ -15,6 +15,8 @@
   #text { font-size:13px; color:#63758d; max-height:180px; overflow:auto; white-space:pre-wrap; }
   button { border:0; border-radius:22px; padding:12px 22px; background:#1a73e8; color:#fff; font-size:14px; cursor:pointer; }
   label { font-size:12px; }
+  select { max-width:240px; padding:4px; }
+  input[type=range] { vertical-align:middle; width:140px; }
 </style>
 </head>
 <body>
@@ -23,6 +25,10 @@
   <div id="text"></div>
   <button id="toggle" type="button">대화 시작</button>
   <label><input type="checkbox" id="wake"> “에아”라고 불러야 대답하기</label>
+  <label>목소리 <select id="voice"></select></label>
+  <label>속도 <input type="range" id="rate" min="0.8" max="1.5" step="0.05" value="1.1"></label>
+  <label>높낮이 <input type="range" id="pitch" min="0.6" max="1.5" step="0.05" value="1"></label>
+  <button id="sample" type="button">목소리 들어보기</button>
 <script>
 "use strict";
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -32,6 +38,47 @@ const WAKE = /^\s*(헤이\s*)?(에\s*아|애\s*아|에이\s*아|예아|에어(?=
 const $ = function(id) { return document.getElementById(id); };
 
 let active = false, busy = false, awake = false, recognition = null, timer = null;
+
+// 고른 목소리 설정은 이 브라우저에 저장합니다.
+const SETTINGS = ["voice", "rate", "pitch"];
+function load(key) { try { return localStorage.getItem("aia-" + key); } catch (e) { return null; } }
+function save(key) { try { localStorage.setItem("aia-" + key, $(key).value); } catch (e) {} }
+
+function koreanVoices() {
+  return speechSynthesis.getVoices().filter(function(v) { return /^ko/i.test(v.lang); });
+}
+
+function fillVoices() {
+  const list = koreanVoices();
+  const wanted = $("voice").value || load("voice");
+  $("voice").innerHTML = "";
+  list.forEach(function(v) { $("voice").add(new Option(v.name, v.name)); });
+  if (!list.length) $("voice").add(new Option("기본 목소리", ""));
+  if (list.some(function(v) { return v.name === wanted; })) $("voice").value = wanted;
+}
+
+function makeUtterance(text) {
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ko-KR";
+  const chosen = koreanVoices().find(function(v) { return v.name === $("voice").value; });
+  if (chosen) u.voice = chosen;
+  u.rate = Number($("rate").value);
+  u.pitch = Number($("pitch").value);
+  return u;
+}
+
+SETTINGS.forEach(function(key) {
+  if (key !== "voice" && load(key)) $(key).value = load(key);
+  $(key).onchange = function() { save(key); };
+});
+fillVoices();
+speechSynthesis.onvoiceschanged = fillVoices;
+
+$("sample").onclick = function() {
+  if (active) { speak("안녕하세요, 에아예요. 이 목소리는 어떠세요?"); return; }
+  speechSynthesis.cancel();
+  speechSynthesis.speak(makeUtterance("안녕하세요, 에아예요. 이 목소리는 어떠세요?"));
+};
 
 function show(state, message) {
   $("orb").className = state;
@@ -113,9 +160,7 @@ function speak(text) {
   (function next() {
     if (!active) return;
     if (!parts.length) { busy = false; listen(); return; }
-    const u = new SpeechSynthesisUtterance(parts.shift());
-    u.lang = "ko-KR";
-    u.rate = 1.15;
+    const u = makeUtterance(parts.shift());
     u.onend = u.onerror = next;
     speechSynthesis.speak(u);
   })();
