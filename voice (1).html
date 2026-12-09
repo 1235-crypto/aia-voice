@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>에아 음성 대화</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; box-sizing:border-box; font-family:'Malgun Gothic',sans-serif; background:#f4f8ff; color:#173b70; text-align:center; }
+  #orb { width:150px; height:150px; border-radius:50%; background:#c9dcf7; transition:.3s; }
+  #orb.listening { background:#2678ed; animation:pulse 1.4s infinite; }
+  #orb.thinking { background:#8ab4f8; animation:pulse .6s infinite; }
+  #orb.speaking { background:#1264d8; animation:pulse .4s infinite; }
+  @keyframes pulse { 50% { transform:scale(1.1); } }
+  #status { font-weight:700; min-height:24px; }
+  #text { font-size:13px; color:#63758d; max-height:180px; overflow:auto; white-space:pre-wrap; }
+  button { border:0; border-radius:22px; padding:12px 22px; background:#1a73e8; color:#fff; font-size:14px; cursor:pointer; }
+  label { font-size:12px; }
+</style>
+</head>
+<body>
+  <div id="orb"></div>
+  <div id="status">시작 버튼을 눌러 주세요</div>
+  <div id="text"></div>
+  <button id="toggle" type="button">대화 시작</button>
+  <label><input type="checkbox" id="wake"> “에아”라고 불러야 대답하기</label>
+<script>
+"use strict";
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const appOrigin = decodeURIComponent(location.hash.slice(1));
+const connected = !!window.opener && /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(appOrigin);
+const WAKE = /^\s*(헤이\s*)?(에\s*아|애\s*아|에이\s*아|예아|에어(?=[\s,야]|$)|aia|ai(?![a-z]))(야)?[\s,.!?]*/i;
+const $ = function(id) { return document.getElementById(id); };
+
+let active = false, busy = false, awake = false, recognition = null, timer = null;
+
+function show(state, message) {
+  $("orb").className = state;
+  $("status").textContent = message;
+}
+
+function listen() {
+  if (!active || busy || recognition) return;
+  const current = new Recognition();
+  recognition = current;
+  current.lang = "ko-KR";
+  current.interimResults = true;
+
+  current.onresult = function(event) {
+    let finalText = "", interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const t = event.results[i][0].transcript;
+      if (event.results[i].isFinal) finalText += t; else interim += t;
+    }
+    $("text").textContent = finalText || interim;
+    if (finalText.trim()) handle(finalText.trim());
+  };
+
+  current.onerror = function(event) {
+    if (event.error === "no-speech" || event.error === "aborted") return;
+    stop("마이크 오류: " + event.error + " (마이크 권한과 연결을 확인해 주세요)");
+  };
+
+  current.onend = function() {
+    if (recognition === current) recognition = null;
+    setTimeout(listen, 300);
+  };
+
+  current.start();
+  show("listening", $("wake").checked && !awake ? "“에아”라고 불러 주세요" : "듣고 있어요");
+}
+
+function stopListening() {
+  const current = recognition;
+  recognition = null;
+  if (current) { current.onresult = current.onend = current.onerror = null; current.abort(); }
+}
+
+function handle(heard) {
+  let command = heard;
+  const called = WAKE.test(heard);
+  if (called) command = heard.replace(WAKE, "").trim();
+  else if ($("wake").checked && !awake) return;
+
+  stopListening();
+  busy = true;
+
+  if (!command) {
+    awake = true;
+    speak("네, 말씀하세요.");
+    return;
+  }
+  awake = false;
+  show("thinking", "생각하고 있어요");
+  window.opener.postMessage({ type: "aia-ask", text: command }, appOrigin);
+  timer = setTimeout(function() {
+    busy = false;
+    $("text").textContent = "답변이 없습니다. 에아 화면이 열려 있는지 확인해 주세요.";
+    listen();
+  }, 300000);
+}
+
+function speak(text) {
+  clearTimeout(timer);
+  stopListening();
+  busy = true;
+  speechSynthesis.cancel();
+  $("text").textContent = text;
+  show("speaking", "에아가 답변하고 있어요");
+
+  const parts = (text.slice(0, 1800).match(/[^.!?\n]{1,150}[.!?]?/g) || [])
+    .filter(function(p) { return p.trim(); });
+
+  (function next() {
+    if (!active) return;
+    if (!parts.length) { busy = false; listen(); return; }
+    const u = new SpeechSynthesisUtterance(parts.shift());
+    u.lang = "ko-KR";
+    u.rate = 1.15;
+    u.onend = u.onerror = next;
+    speechSynthesis.speak(u);
+  })();
+}
+
+function stop(message) {
+  active = busy = awake = false;
+  clearTimeout(timer);
+  stopListening();
+  speechSynthesis.cancel();
+  show("", message);
+  $("toggle").textContent = "대화 시작";
+}
+
+$("toggle").onclick = function() {
+  if (active) { stop("대화를 멈췄어요"); return; }
+  active = true;
+  $("toggle").textContent = "대화 멈추기";
+  speak("네, 말씀하세요.");
+};
+
+window.addEventListener("message", function(event) {
+  if (event.source !== window.opener || event.origin !== appOrigin) return;
+  if (active && event.data && event.data.type === "aia-reply") speak(String(event.data.text));
+});
+
+if (!Recognition) {
+  $("toggle").disabled = true;
+  show("", "이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해 주세요.");
+} else if (!connected) {
+  $("toggle").disabled = true;
+  show("", "에아 화면의 마이크 버튼으로 이 창을 열어 주세요.");
+}
+</script>
+</body>
+</html>
